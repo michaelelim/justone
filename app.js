@@ -1,5 +1,5 @@
 // Just One · phone party app
-// Host screen (laptop/TV) is the table display and owns the game state.
+// The host screen (laptop/TV) owns the game state, has admin controls, and plays too.
 // Each phone is a player's private easel. Transport follows the phone-join tech notes.
 
 import qrcode from './vendor/qrcode.js'
@@ -29,7 +29,8 @@ let lastRenderKey = ''
 const ui = {
   clues: ['', ''],
   guessDraft: '',
-  editingClues: false
+  editingClues: false,
+  hostNameDraft: null
 }
 
 const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
@@ -65,6 +66,10 @@ function saveName(name) {
 
 function loadName() {
   try { return localStorage.getItem('just-one-name') || '' } catch (e) { return '' }
+}
+
+function loadHostName() {
+  try { return localStorage.getItem('just-one-host-name') || 'Host' } catch (e) { return 'Host' }
 }
 
 function playerKey(code) { return 'just-one-player-' + String(code).toUpperCase() }
@@ -150,7 +155,7 @@ function renderHome() {
             <div><b>3</b><span>Matching clues cancel out</span></div>
             <div><b>4</b><span>The guesser gets one shot at the word</span></div>
           </div>
-          <p class="home-note">Host on a laptop or TV. Everyone else joins on their phone. No app install, no account.</p>
+          <p class="home-note">Host on a laptop or TV and play along. Everyone else joins on their phone. No app install, no account.</p>
         </section>
         <section class="panel home-panel">
           <div class="field">
@@ -174,7 +179,7 @@ function renderHome() {
           <div class="host-cta">
             <div class="divider">Got the big screen?</div>
             <button class="btn host-btn big" data-action="create-room">Host a room</button>
-            <p class="hint">The host screen is the table display, not a player. Keep its tab open and awake: closing or reloading it ends the session.</p>
+            <p class="hint">You play on the host screen too, with admin controls to start turns, skip and call guesses. Keep its tab open and awake: closing or reloading it ends the session.</p>
           </div>
         </section>
       </div>
@@ -352,16 +357,18 @@ function removeQrOverlay() {
 /* host state                                                          */
 /* ------------------------------------------------------------------ */
 
-function createInitialState(code) {
+function createInitialState(code, hostId, hostName) {
   return {
     code,
     phase: 'lobby',
     round: 0,
     turn: 0,
     version: 1,
-    players: {},
-    order: [],
-    knownNames: {},
+    players: {
+      [hostId]: { name: hostName || 'Host', connected: true, isHost: true, lastSeen: Date.now() }
+    },
+    order: [hostId],
+    knownNames: { [hostId]: hostName || 'Host' },
     rotation: [],
     deck: [],
     solved: [],
@@ -405,7 +412,8 @@ function publicPlayers(s) {
   return ids.map(id => ({
     id,
     name: s.players[id].name,
-    connected: !!s.players[id].connected
+    connected: !!s.players[id].connected,
+    isHost: !!s.players[id].isHost
   }))
 }
 
@@ -553,15 +561,14 @@ function broadcast(force = false) {
   if (!force && now - session.lastBroadcast < SNAP_MS) return
   session.lastBroadcast = now
   const state = session.state
-  const pub = snapshotFor(null)
   if (session.net) {
-    try { session.net.sendSnap(pub) } catch (e) {}
     for (const [id, p] of Object.entries(state.players)) {
-      if (!p.connected) continue
+      if (id === session.selfId || !p.connected) continue
       try { session.net.sendSnap(snapshotFor(id), id) } catch (e) {}
     }
   }
-  session.snap = pub
+  // The host is a player too, so its own view is a private viewer snapshot.
+  session.snap = snapshotFor(session.selfId)
   render()
 }
 
@@ -580,11 +587,12 @@ function createRoom() {
     brokerIndex: 0,
     connected: false,
     snap: null,
-    state: createInitialState(code),
+    state: createInitialState(code, net.myId, loadHostName()),
     lastBroadcast: 0,
     lastHeartbeat: 0
   }
   resetRoundUi()
+  ui.hostNameDraft = null
   lastRenderKey = ''
 
   net.onIntent((msg, from) => hostIntent(from, msg))
@@ -737,6 +745,7 @@ function closeCompare() {
   s.phase = 'guess'
   s.phaseDeadline = Date.now() + GUESS_MS
   s.version += 1
+  ui.guessDraft = ''
   broadcast(true)
 }
 
@@ -817,6 +826,99 @@ function toggleClueLocal(clueId) {
 }
 
 /* ------------------------------------------------------------------ */
+/* shared turn actions (host plays locally, phones send intents)        */
+/* ------------------------------------------------------------------ */
+
+function hostChooseNumber(playerId, rawNumber) {
+  const s = session.state
+  if (s.phase !== 'choose' || playerId !== s.activeId) return
+  const n = Number(rawNumber)
+  if (!Number.isInteger(n) || n < 1 || n > 5) return
+  s.number = n
+  s.phase = 'clue'
+  s.phaseDeadline = Date.now() + CLUE_MS
+  s.clues = []
+  s.activeAwaySince = null
+  s.version += 1
+  resetRoundUi()
+  broadcast(true)
+}
+
+function hostSubmitClues(playerId, rawClues) {
+  const s = session.state
+  if (s.phase !== 'clue') return { ok: false, error: 'Clues are closed for this turn.' }
+  if (playerId === s.activeId) return { ok: false, error: "The guesser doesn't write a clue." }
+  if (!(s.participants || []).includes(playerId)) return { ok: false, error: "You're not clue-writing this turn." }
+  const word = currentWord(s)
+  const expected = s.slotsPerWriter || 1
+  if (!Array.isArray(rawClues) || rawClues.length !== expected) {
+    return { ok: false, error: 'Clue could not be sent. Try again.' }
+  }
+  const clean = []
+  for (let i = 0; i < expected; i++) {
+    const check = validateClueInput(rawClues[i], word)
+    if (!check.ok) {
+      return { ok: false, error: expected > 1 ? `Clue ${i + 1}: ${check.error}` : check.error }
+    }
+    clean.push(check.text)
+  }
+  s.clues = s.clues.filter(c => c.playerId !== playerId)
+  clean.forEach((text, slot) => {
+    s.clues.push({
+      id: 'cl' + (++s.clueSeq), playerId, slot, text,
+      cancelled: false, reason: null, autoCancelled: false, manual: false
+    })
+  })
+  s.version += 1
+  broadcast(true)
+  if (allWritersLocked(s)) closeClue()
+  return { ok: true }
+}
+
+function hostRechoose(playerId) {
+  const s = session.state
+  if (s.phase !== 'clue') return
+  if (playerId === s.activeId) return
+  if (!(s.participants || []).includes(playerId)) return
+  s.clues = []
+  s.phase = 'choose'
+  s.number = null
+  s.phaseDeadline = 0
+  s.version += 1
+  resetRoundUi()
+  const msg = "The others don't know that word. Pick another number."
+  if (s.activeId === session.selfId) toast(msg)
+  else if (s.activeId) session.net.sendEvent({ kind: 'notice', message: msg }, s.activeId)
+  broadcast(true)
+}
+
+function hostSubmitGuess(playerId, rawText) {
+  const s = session.state
+  if (s.phase !== 'guess' || playerId !== s.activeId) return { ok: false, error: 'Not your guess right now.' }
+  const check = validateGuess(rawText)
+  if (!check.ok) return { ok: false, error: check.error }
+  s.guess = { text: check.text, by: playerId, at: Date.now() }
+  s.phase = 'reveal'
+  s.phaseDeadline = 0
+  s.version += 1
+  broadcast(true)
+  return { ok: true }
+}
+
+function commitHostName(raw) {
+  if (!session || session.role !== 'host') return
+  const s = session.state
+  const name = clampName(raw, 'Host')
+  const me = s.players[session.selfId]
+  if (me) me.name = name
+  s.knownNames[session.selfId] = name
+  ui.hostNameDraft = null
+  try { localStorage.setItem('just-one-host-name', name) } catch (e) {}
+  s.version += 1
+  broadcast(true)
+}
+
+/* ------------------------------------------------------------------ */
 /* host tick + intents                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -833,6 +935,11 @@ function hostTick() {
   let changed = false
   const removedIds = []
   for (const [id, p] of Object.entries(s.players)) {
+    if (id === session.selfId) {
+      p.connected = true
+      p.lastSeen = now
+      continue
+    }
     if (!p.connected) {
       if (now - (p.lastSeen || 0) > STALE_MS) {
         s.knownNames[id] = p.name || s.knownNames[id] || 'Player'
@@ -887,7 +994,7 @@ function hostIntent(rawPeerId, msg) {
     let player = s.players[peerId]
     const wasConnected = !!player?.connected
     if (!player) {
-      if (connectedCountOf(s) >= MAX_PLAYERS) {
+      if (Object.keys(s.players).length >= MAX_PLAYERS) {
         net.sendEvent({ kind: 'room_full', max: MAX_PLAYERS }, peerId)
         return
       }
@@ -943,59 +1050,12 @@ function hostIntent(rawPeerId, msg) {
   player.lastSeen = Date.now()
 
   if (msg.type === 'choose-number') {
-    if (s.phase !== 'choose' || peerId !== s.activeId) return
-    const n = Number(msg.number)
-    if (!Number.isInteger(n) || n < 1 || n > 5) return
-    s.number = n
-    s.phase = 'clue'
-    s.phaseDeadline = Date.now() + CLUE_MS
-    s.clues = []
-    s.activeAwaySince = null
-    s.version += 1
-    resetRoundUi()
-    broadcast(true)
+    hostChooseNumber(peerId, msg.number)
   } else if (msg.type === 'clue') {
-    if (s.phase !== 'clue') return
-    if (peerId === s.activeId) return
-    if (!(s.participants || []).includes(peerId)) return
-    const word = currentWord(s)
-    const expected = s.slotsPerWriter || 1
-    if (!Array.isArray(msg.clues) || msg.clues.length !== expected) {
-      net.sendEvent({ kind: 'notice', message: 'Clue could not be sent. Try again.' }, peerId)
-      return
-    }
-    const clean = []
-    for (let i = 0; i < expected; i++) {
-      const check = validateClueInput(msg.clues[i], word)
-      if (!check.ok) {
-        net.sendEvent({ kind: 'notice', message: expected > 1 ? `Clue ${i + 1}: ${check.error}` : check.error }, peerId)
-        return
-      }
-      clean.push(check.text)
-    }
-    s.clues = s.clues.filter(c => c.playerId !== peerId)
-    clean.forEach((text, slot) => {
-      s.clues.push({
-        id: 'cl' + (++s.clueSeq), playerId: peerId, slot, text,
-        cancelled: false, reason: null, autoCancelled: false, manual: false
-      })
-    })
-    s.version += 1
-    broadcast(true)
-    if (allWritersLocked(s)) closeClue()
+    const res = hostSubmitClues(peerId, msg.clues)
+    if (!res.ok) net.sendEvent({ kind: 'notice', message: res.error }, peerId)
   } else if (msg.type === 'rechoose') {
-    if (s.phase !== 'clue' && s.phase !== 'choose') return
-    if (peerId === s.activeId) return
-    if (!(s.participants || []).includes(peerId)) return
-    if (s.phase === 'clue') {
-      s.clues = []
-      s.phase = 'choose'
-      s.number = null
-      s.phaseDeadline = 0
-      s.version += 1
-      if (s.activeId) net.sendEvent({ kind: 'notice', message: "The others don't know that word. Pick another number." }, s.activeId)
-      broadcast(true)
-    }
+    hostRechoose(peerId)
   } else if (msg.type === 'toggle-cancel') {
     if (s.phase !== 'compare' || peerId === s.activeId) return
     const clue = s.clues.find(c => c.id === msg.clueId)
@@ -1008,17 +1068,8 @@ function hostIntent(rawPeerId, msg) {
     if (s.phase !== 'compare' || peerId === s.activeId) return
     closeCompare()
   } else if (msg.type === 'guess') {
-    if (s.phase !== 'guess' || peerId !== s.activeId) return
-    const check = validateGuess(msg.text)
-    if (!check.ok) {
-      net.sendEvent({ kind: 'notice', message: check.error }, peerId)
-      return
-    }
-    s.guess = { text: check.text, by: peerId, at: Date.now() }
-    s.phase = 'reveal'
-    s.phaseDeadline = 0
-    s.version += 1
-    broadcast(true)
+    const res = hostSubmitGuess(peerId, msg.text)
+    if (!res.ok) net.sendEvent({ kind: 'notice', message: res.error }, peerId)
   } else if (msg.type === 'skip') {
     if (s.phase !== 'guess' || peerId !== s.activeId) return
     finishTurn('skip')
@@ -1213,6 +1264,15 @@ function submitCluesFromForm() {
     ui.clues[i] = check.text
   }
   ui.editingClues = false
+  if (session.role === 'host') {
+    const res = hostSubmitClues(session.selfId, clues)
+    if (!res.ok) {
+      toast(res.error)
+      ui.editingClues = true
+      forceRender()
+    }
+    return
+  }
   session.net.sendIntent({ type: 'clue', clues }, snap.hostId)
 }
 
@@ -1242,6 +1302,11 @@ function submitGuessFromForm() {
   if (!check.ok) {
     toast(check.error)
     document.getElementById('guess-input')?.focus()
+    return
+  }
+  if (session.role === 'host') {
+    const res = hostSubmitGuess(session.selfId, check.text)
+    if (!res.ok) toast(res.error)
     return
   }
   session.net.sendIntent({ type: 'guess', text: check.text }, snap.hostId)
@@ -1303,11 +1368,11 @@ function topbar(snap) {
 }
 
 function playerListHtml(players, activeId = null) {
-  if (!players.length) return '<p class="empty-note">No phones yet. Scan the QR or enter the room code.</p>'
+  if (!players.length) return '<p class="empty-note">No players yet.</p>'
   return `<ul class="player-list">${players.map(p => `
     <li class="player-row ${p.connected ? '' : 'is-offline'} ${p.id === activeId ? 'is-active-player' : ''}">
       <span class="avatar">${esc(initials(p.name))}</span>
-      <span class="player-name">${esc(p.name)}${p.id === activeId ? ' <em>guesser</em>' : ''}</span>
+      <span class="player-name">${esc(p.name)}${p.id === activeId ? ' <em>guesser</em>' : ''}${p.isHost ? ' <em>host</em>' : ''}</span>
       ${p.connected ? '' : '<span class="offline-pill">offline</span>'}
       ${p.id === activeId ? '<span class="active-dot" aria-hidden="true"></span>' : ''}
     </li>`).join('')}</ul>`
@@ -1414,10 +1479,13 @@ function renderHostConnecting(snap) {
 
 function renderHostLobby(snap) {
   const canStart = snap.canStart && session.connected
+  const needMore = Math.max(0, MIN_PLAYERS - snap.connectedCount)
+  const me = snap.players.find(p => p.id === session.selfId)
+  const hostNameValue = ui.hostNameDraft != null ? ui.hostNameDraft : (me?.name || 'Host')
   const startLabel = !session.connected
     ? 'Connecting to the relay…'
-    : snap.connectedCount < MIN_PLAYERS
-      ? `Need ${MIN_PLAYERS - snap.connectedCount} more phone${MIN_PLAYERS - snap.connectedCount === 1 ? '' : 's'}`
+    : needMore > 0
+      ? `Need ${needMore} more player${needMore === 1 ? '' : 's'}`
       : 'Start game'
   return `
     <div class="screen host-screen">
@@ -1436,22 +1504,26 @@ function renderHostLobby(snap) {
           <section class="panel players-panel">
             <div class="panel-head">
               <h2>Players <span class="count-badge">${snap.connectedCount}</span></h2>
-              <span class="mini-note">3 to ${snap.maxPlayers} phones</span>
+              <span class="mini-note">3 to ${snap.maxPlayers} players</span>
             </div>
             ${playerListHtml(snap.players)}
-            ${snap.connectedCount < MIN_PLAYERS ? `<p class="empty-note">At least ${MIN_PLAYERS} players are needed.${snap.connectedCount === 1 ? ' One brave phone is waiting.' : ''}</p>` : ''}
+            ${needMore > 0 ? `<p class="empty-note">At least ${MIN_PLAYERS} players are needed and you count as one.${needMore === 1 ? ' One more phone and you can start.' : ` Invite ${needMore} more players.`}</p>` : ''}
           </section>
           <section class="panel start-panel">
+            <div class="field host-name-field">
+              <label for="host-name">Your name at the table</label>
+              <input id="host-name" type="text" maxlength="${MAX_NAME_LENGTH}" autocomplete="nickname" autocapitalize="words" placeholder="Host" value="${esc(hostNameValue)}">
+            </div>
             <button class="btn primary big" data-action="start-game" ${canStart ? '' : 'disabled'}>${startLabel}</button>
-            <p class="hint">${snap.connectedCount >= MIN_PLAYERS
-              ? '13 cards, one guess per turn, cooperative score. With exactly 3 players everyone writes two clues.'
-              : 'The host screen is the table display. Everyone guesses from their own phone.'}</p>
+            <p class="hint">${needMore > 0
+              ? 'The host plays too, with admin controls on this screen. Phones join as the other players; 3 to 10 players total.'
+              : 'You play on this screen with admin controls. 13 cards, one guess per turn, cooperative score. With exactly 3 players everyone writes two clues.'}</p>
           </section>
           <section class="panel how-panel">
             <div class="eyebrow">How a turn works</div>
             <ol class="how-list">
               <li><b>The guesser picks a number</b><span>1 to 5. They never see the words on the card.</span></li>
-              <li><b>Everyone else writes one word</b><span>Secretly, on their own phone, about the chosen word.</span></li>
+              <li><b>Everyone else writes one word</b><span>Secretly, on their own screen, about the chosen word.</span></li>
               <li><b>Repeats cancel out</b><span>Identical clues and clues too close to the word are cancelled.</span></li>
               <li><b>One guess</b><span>Right: keep the card. Wrong: lose the card and the next one too.</span></li>
             </ol>
@@ -1473,67 +1545,157 @@ function hostPhaseHead(kicker, title, sub = '') {
     </div>`
 }
 
+function writerChipsHtml(snap) {
+  return `<div class="writer-chips">${(snap.writers || []).map(p => `
+    <span class="writer-chip ${p.locked ? 'done' : ''}"><span class="avatar small">${esc(initials(p.name))}</span>${esc(p.name)}${p.id === session.selfId ? ' <em class="you-tag">you</em>' : ''}<b>${p.locked ? '✓ locked' : 'writing…'}</b></span>`).join('')}</div>`
+}
+
 function renderHostGame(snap) {
   const activeName = snap.activeName || 'Player'
+  const you = snap.you || null
   const host = true
+  const hostActive = !!you?.isActive
+  const hostWriter = !!you?.isWriter
+  const hostName = snap.players.find(p => p.id === session.selfId)?.name || 'You'
   let body = ''
 
   if (snap.phase === 'choose') {
-    body = `
-      <section class="host-phase-card choose-stage">
-        <div class="eyebrow">Round ${snap.round} · Choose the word</div>
-        <h1><span class="name-pill">${esc(activeName)}</span> is choosing a number</h1>
-        <p class="lead">They can't see the card. The number picks which of the 5 words everyone else will clue.</p>
-        <div class="five-cards" aria-hidden="true">
-          ${[1, 2, 3, 4, 5].map(n => `<div class="mini-back"><span>${n}</span></div>`).join('')}
-        </div>
-        <p class="waiting-note"><span class="pulse-dot"></span>${esc(activeName)} is looking at their phone…</p>
-        <p class="tiny">The 5 words stay hidden on this screen so the guesser can't peek.</p>
-        ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (player offline)</button>' : ''}
-      </section>`
+    if (hostActive) {
+      body = `
+        <section class="host-phase-card choose-stage">
+          <div class="eyebrow">Round ${snap.round} · You're the guesser</div>
+          <h1><span class="name-pill">${esc(hostName)}</span> picks a number</h1>
+          <p class="lead">Pick 1 to 5. Your number chooses the secret word everyone else will clue — you won't see the words. Don't peek at the phones.</p>
+          ${cardBackHtml()}
+          <div class="number-grid host-number-grid">
+            ${[1, 2, 3, 4, 5].map(n => `<button class="number-btn" data-action="choose-number" data-value="${n}" aria-label="Choose word number ${n}"><span>${n}</span></button>`).join('')}
+          </div>
+          <p class="tiny">The card words stay hidden on this screen until the guess is in.</p>
+        </section>`
+    } else {
+      body = `
+        <section class="host-phase-card choose-stage">
+          <div class="eyebrow">Round ${snap.round} · Choose the word</div>
+          <h1><span class="name-pill">${esc(activeName)}</span> is choosing a number</h1>
+          <p class="lead">They can't see the card. The number picks which of the 5 words everyone else will clue.</p>
+          <div class="five-cards" aria-hidden="true">
+            ${[1, 2, 3, 4, 5].map(n => `<div class="mini-back"><span>${n}</span></div>`).join('')}
+          </div>
+          <p class="waiting-note"><span class="pulse-dot"></span>${esc(activeName)} is looking at their phone…</p>
+          <p class="tiny">The 5 words stay hidden on this screen so the guesser can't peek.</p>
+          ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (player offline)</button>' : ''}
+        </section>`
+    }
   } else if (snap.phase === 'clue') {
-    const writers = snap.writers || []
-    body = `
-      ${hostPhaseHead(`Round ${snap.round} · Writing clues`, `<span class="name-pill">${esc(activeName)}</span> is guessing word #${snap.number}`, `Everyone else is secretly writing ${snap.slotsPerWriter > 1 ? 'two one-word clues' : 'a one-word clue'}. Identical clues will cancel each other out.`)}
-      <section class="panel progress-panel">
-        <div class="progress-head">
-          <h2>${snap.lockedCount} of ${snap.writersTotal} locked in</h2>
-          <span class="mini-note">${snap.isThreePlayer ? '3-player rule: two clues each' : 'One clue each'}</span>
-        </div>
-        <div class="writer-chips">
-          ${writers.map(p => `
-            <span class="writer-chip ${p.locked ? 'done' : ''}"><span class="avatar small">${esc(initials(p.name))}</span>${esc(p.name)}<b>${p.locked ? '✓ locked' : 'writing…'}</b></span>`).join('')}
-        </div>
-        <p class="hint">The card words are on the clue-writers' phones, not on this screen.</p>
-        ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}
-      </section>`
+    if (hostActive) {
+      body = `
+        ${hostPhaseHead(`Round ${snap.round} · Writing clues`, `Eyes off the other phones, ${esc(hostName)}!`, `You're guessing word #${snap.number}. Everyone else is writing ${snap.slotsPerWriter > 1 ? 'two one-word clues' : 'a one-word clue'} on their screens.`)}
+        <section class="panel progress-panel host-wait-panel">
+          <div class="progress-head">
+            <h2>${snap.lockedCount} of ${snap.writersTotal} clue writers locked in</h2>
+            <span class="mini-note">${snap.isThreePlayer ? '3-player rule: two clues each' : 'One clue each'}</span>
+          </div>
+          ${writerChipsHtml(snap)}
+          <p class="hint">No card words are shown on this screen while you're the guesser.</p>
+        </section>`
+    } else if (hostWriter) {
+      body = `
+        <div class="host-clue-layout">
+          <section class="turn-card clue-card host-clue-card">
+            <div class="phase-head">
+              <div>
+                <div class="eyebrow">Round ${snap.round} · Clue time</div>
+                <h1>Help ${esc(activeName)} guess</h1>
+              </div>
+              ${timerHtml()}
+            </div>
+            ${clueWriterInnerHtml(snap, you)}
+          </section>
+          <aside class="host-side">
+            <section class="panel progress-panel">
+              <div class="progress-head">
+                <h2>${snap.lockedCount} of ${snap.writersTotal} locked in</h2>
+                <span class="mini-note">${snap.isThreePlayer ? '2 clues each' : 'One clue each'}</span>
+              </div>
+              ${writerChipsHtml(snap)}
+              <p class="hint">${esc(activeName)} is guessing on their phone and can't see this screen. Clues stay secret until the compare step.</p>
+              ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}
+            </section>
+          </aside>
+        </div>`
+    } else {
+      body = `
+        ${hostPhaseHead(`Round ${snap.round} · Writing clues`, `<span class="name-pill">${esc(activeName)}</span> is guessing word #${snap.number}`, `Everyone else is secretly writing ${snap.slotsPerWriter > 1 ? 'two one-word clues' : 'a one-word clue'}. Identical clues will cancel each other out.`)}
+        <section class="panel progress-panel">
+          <div class="progress-head">
+            <h2>${snap.lockedCount} of ${snap.writersTotal} locked in</h2>
+            <span class="mini-note">${snap.isThreePlayer ? '3-player rule: two clues each' : 'One clue each'}</span>
+          </div>
+          ${writerChipsHtml(snap)}
+          ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}
+        </section>`
+    }
   } else if (snap.phase === 'compare') {
-    const live = snap.clues.filter(c => !c.cancelled).length
-    body = `
-      ${hostPhaseHead(`Round ${snap.round} · Compare clues`, 'Check the clues', `${esc(activeName)} has eyes closed. Identical or invalid clues are cancelled. Tap any clue to cancel or restore it.`)}
-      <section class="panel compare-panel">
-        <div class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { action: 'host-toggle-clue', host })}</div>
-        <div class="compare-foot">
-          <span class="stat">${live} clue${live === 1 ? '' : 's'} left in play</span>
-          <button class="btn primary big" data-action="host-compare-done">Start guessing →</button>
-        </div>
-        <p class="tiny">The compare step also moves on by itself when the timer runs out.</p>
-      </section>`
+    if (hostActive) {
+      body = `
+        ${hostPhaseHead(`Round ${snap.round} · Compare clues`, `Eyes closed, ${esc(hostName)}!`, `The others are checking for matching or invalid clues. Open your eyes when guessing starts.`)}
+        <section class="panel host-wait-panel eyes-panel">
+          <div class="big-emoji" aria-hidden="true">🙈</div>
+          <p class="waiting-note"><span class="pulse-dot"></span>${snap.clues.length ? `${snap.clues.length} clue${snap.clues.length === 1 ? '' : 's'} being checked…` : 'Checking the clues…'}</p>
+        </section>`
+    } else {
+      const live = snap.clues.filter(c => !c.cancelled).length
+      body = `
+        ${hostPhaseHead(`Round ${snap.round} · Compare clues`, 'Check the clues', `${esc(activeName)} has eyes closed. Identical or invalid clues are cancelled. Tap any clue to cancel or restore it.`)}
+        <section class="panel compare-panel">
+          <div class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { action: 'host-toggle-clue', host })}</div>
+          <div class="compare-foot">
+            <span class="stat">${live} clue${live === 1 ? '' : 's'} left in play</span>
+            <button class="btn primary big" data-action="host-compare-done">Start guessing →</button>
+          </div>
+          <p class="tiny">The compare step also moves on by itself when the timer runs out.</p>
+        </section>`
+    }
   } else if (snap.phase === 'guess') {
-    body = `
-      ${hostPhaseHead(`Round ${snap.round} · One guess only`, `<span class="name-pill">${esc(activeName)}</span> is guessing…`, `${snap.clues.length} clue${snap.clues.length === 1 ? '' : 's'} left. ${esc(activeName)} gets one guess.`)}
-      <section class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues)}</section>
-      <p class="waiting-note"><span class="pulse-dot"></span>Waiting for ${esc(activeName)} to say the word…</p>
-      ${snap.isFinalTurn ? '<p class="tiny final-turn-note">Final turn: a wrong guess removes a card you already got.</p>' : ''}
-      ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}`
+    if (hostActive) {
+      body = `
+        <section class="turn-card guess-card host-guess-card">
+          <div class="phase-head">
+            <div>
+              <div class="eyebrow">Word #${snap.number} · One guess only</div>
+              <h1>What's the word?</h1>
+            </div>
+            ${timerHtml()}
+          </div>
+          <div class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues)}</div>
+          <form class="guess-form" data-form="guess-form" autocomplete="off">
+            <div class="field">
+              <label for="guess-input">Your one guess</label>
+              <input id="guess-input" type="text" maxlength="${MAX_GUESS_LENGTH}" autocapitalize="words" autocomplete="off" spellcheck="false" placeholder="Say the word…" value="${esc(ui.guessDraft)}">
+            </div>
+            <button class="btn primary big" type="submit">Lock in my guess</button>
+          </form>
+          <button class="btn ghost" data-action="skip-turn">Skip this turn instead</button>
+          <p class="tiny">${snap.isFinalTurn
+            ? 'Final turn: a wrong guess removes one card you already got. Skipping keeps your score but loses this card.'
+            : 'One guess only. A wrong guess sends this card and the next card in the deck back to the box. Skipping just loses this card.'}</p>
+        </section>`
+    } else {
+      body = `
+        ${hostPhaseHead(`Round ${snap.round} · One guess only`, `<span class="name-pill">${esc(activeName)}</span> is guessing…`, `${snap.clues.length} clue${snap.clues.length === 1 ? '' : 's'} left. ${esc(activeName)} gets one guess.`)}
+        <section class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues)}</section>
+        <p class="waiting-note"><span class="pulse-dot"></span>Waiting for ${esc(activeName)} to say the word…</p>
+        ${snap.isFinalTurn ? '<p class="tiny final-turn-note">Final turn: a wrong guess removes a card you already got.</p>' : ''}
+        ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}`
+    }
   } else if (snap.phase === 'reveal') {
     const guess = snap.guessText || ''
     body = `
       <section class="host-phase-card reveal-stage">
         <div class="eyebrow">Round ${snap.round} · The word was</div>
         <div class="answer-word">${esc(snap.word)}</div>
-        <div class="guess-line">${esc(activeName)} guessed <b>“${esc(guess)}”</b></div>
-        <p class="lead">Did ${esc(activeName)} get it right? Only one guess, and pronunciation counts.</p>
+        <div class="guess-line">${hostActive ? 'You' : esc(activeName)} guessed <b>“${esc(guess)}”</b></div>
+        <p class="lead">${hostActive ? 'Did you get it right?' : `Did ${esc(activeName)} get it right?`} Only one guess, and pronunciation counts.</p>
         <div class="verdict-row">
           <button class="btn success big" data-action="host-verdict" data-value="1">Correct! ✓</button>
           <button class="btn danger big" data-action="host-verdict" data-value="0">Wrong ✗</button>
@@ -1622,7 +1784,7 @@ function renderFull() {
         <div class="big-emoji" aria-hidden="true">🙈</div>
         <div class="eyebrow">Room ${esc(session.code)}</div>
         <h2>This room is full</h2>
-        <p>This table already has ${MAX_PLAYERS} phones. Ask the host to start a new room, or try again later.</p>
+        <p>This table already has ${MAX_PLAYERS} players. Ask the host to start a new room, or try again later.</p>
         <button class="btn primary" data-action="leave">Back to home</button>
       </div>
     </div>`
@@ -1656,9 +1818,9 @@ function renderPlayerLobby(snap) {
           <p class="lead">Your phone is your easel. When the host starts, you'll see the card or guess the mystery word.</p>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2>At the table <span class="count-badge">${snap.connectedCount}</span></h2><span class="mini-note">3 to ${snap.maxPlayers} phones</span></div>
+          <div class="panel-head"><h2>At the table <span class="count-badge">${snap.connectedCount}</span></h2><span class="mini-note">3 to ${snap.maxPlayers} players</span></div>
           ${playerListHtml(snap.players)}
-          ${snap.connectedCount < MIN_PLAYERS ? `<p class="empty-note">Waiting for at least ${MIN_PLAYERS} phones. ${snap.connectedCount === 1 ? 'Invite someone!' : 'Almost there.'}</p>` : ''}
+          ${snap.connectedCount < MIN_PLAYERS ? `<p class="empty-note">Waiting for ${MIN_PLAYERS - snap.connectedCount} more player${MIN_PLAYERS - snap.connectedCount === 1 ? '' : 's'}. The host counts as a player.</p>` : ''}
         </section>
         <section class="panel how-panel">
           <div class="eyebrow">Your job as a clue writer</div>
@@ -1682,6 +1844,27 @@ function wordStripHtml(snap) {
       ${chosen ? '<span class="mystery-tag">mystery word</span>' : ''}
     </div>`
   }).join('')}</div>`
+}
+
+function clueWriterInnerHtml(snap, you) {
+  const locked = you.submitted && !ui.editingClues
+  return `
+    ${wordStripHtml(snap)}
+    ${locked ? `
+      <div class="locked-clues">
+        <div class="check-badge">✓</div>
+        <div>
+          <div class="eyebrow">Locked in · waiting for the others</div>
+          <div class="locked-pills">${(you.myClues || []).map(c => `<span class="clue-pill">${esc(c.text)}</span>`).join('')}</div>
+        </div>
+      </div>
+      <div class="row-actions">
+        <button class="btn ghost small" data-action="edit-clues">Edit clue${you.slots > 1 ? 's' : ''}</button>
+      </div>
+      <p class="hint">${snap.lockedCount} of ${snap.writersTotal} players locked in. You can still edit until everyone is done.</p>` : `
+      ${clueFormHtml(snap, you)}
+      <p class="hint">${snap.lockedCount} of ${snap.writersTotal} players locked in. ${you.slots > 1 ? 'With 3 players, each clue writer gives two clues.' : ''}</p>`}
+    <button class="btn link-btn" data-action="rechoose">We don't know this word — ask for another number</button>`
 }
 
 function clueFormHtml(snap, you) {
@@ -1760,7 +1943,6 @@ function renderPlayerGame(snap, you) {
           ${timerHtml()}
         </section>`
     } else if (you?.isWriter) {
-      const locked = you.submitted && !ui.editingClues
       body = `
         <section class="turn-card clue-card">
           <div class="phase-head">
@@ -1770,22 +1952,7 @@ function renderPlayerGame(snap, you) {
             </div>
             ${timerHtml()}
           </div>
-          ${wordStripHtml(snap)}
-          ${locked ? `
-            <div class="locked-clues">
-              <div class="check-badge">✓</div>
-              <div>
-                <div class="eyebrow">Locked in · waiting for the others</div>
-                <div class="locked-pills">${(you.myClues || []).map(c => `<span class="clue-pill">${esc(c.text)}</span>`).join('')}</div>
-              </div>
-            </div>
-            <div class="row-actions">
-              <button class="btn ghost small" data-action="edit-clues">Edit clue${you.slots > 1 ? 's' : ''}</button>
-            </div>
-            <p class="hint">${snap.lockedCount} of ${snap.writersTotal} players locked in. You can still edit until everyone is done.</p>` : `
-            ${clueFormHtml(snap, you)}
-            <p class="hint">${snap.lockedCount} of ${snap.writersTotal} players locked in. ${you.slots > 1 ? 'With 3 players, each clue writer gives two clues.' : ''}</p>`}
-          <button class="btn link-btn" data-action="rechoose">We don't know this word — ask for another number</button>
+          ${clueWriterInnerHtml(snap, you)}
         </section>`
     } else {
       body = `
@@ -1914,10 +2081,18 @@ function render() {
   const snap = session.role === 'host' ? session.snap : session.snap
   if (!snap) return
 
-  const you = session.role === 'player' ? currentYou() : null
+  const you = currentYou()
   let key
   if (session.role === 'host') {
-    key = ['host', session.connected ? 'live' : 'wait', snap.version, snap.connectedCount, snap.phase].join('|')
+    key = [
+      'host', session.connected ? 'live' : 'wait', snap.version, snap.connectedCount, snap.phase,
+      ui.editingClues ? 'edit' : '',
+      ui.hostNameDraft != null ? 'namedraft' : '',
+      you?.isActive ? 'active' : '',
+      you?.isWriter ? 'writer' : '',
+      you?.submitted ? 'sub' : '',
+      (you?.myClues || []).map(c => c.slot + ':' + c.text).join(',')
+    ].join('|')
   } else {
     key = [
       'player', snap.version, session.joined ? 'in' : 'out', session.netConnected ? 'net' : 'nonet',
@@ -2016,6 +2191,17 @@ function handleAction(action, value) {
     else if (action === 'host-skip-turn') hostSkipTurn()
     else if (action === 'next-turn') nextTurn()
     else if (action === 'play-again') playAgain()
+    // The host plays on this screen too.
+    else if (action === 'choose-number') hostChooseNumber(session.selfId, value)
+    else if (action === 'rechoose') hostRechoose(session.selfId)
+    else if (action === 'edit-clues') editClues()
+    else if (action === 'cancel-edit-clues') cancelEditClues()
+    else if (action === 'toggle-clue') toggleClueLocal(value)
+    else if (action === 'compare-done') closeCompare()
+    else if (action === 'skip-turn') {
+      if (snap?.phase === 'guess' && snap.you?.isActive) finishTurn('skip')
+    }
+    else if (action === 'verdict') applyVerdict(value === '1')
     return
   }
 
@@ -2068,6 +2254,18 @@ app.addEventListener('input', e => {
     }
   } else if (t.id === 'guess-input') {
     ui.guessDraft = t.value
+  } else if (t.id === 'host-name' && session?.role === 'host') {
+    ui.hostNameDraft = t.value
+    const s = session.state
+    const me = s.players[session.selfId]
+    if (me) me.name = clampName(t.value, 'Host')
+    s.knownNames[session.selfId] = clampName(t.value, 'Host')
+  }
+})
+
+app.addEventListener('change', e => {
+  if (e.target?.id === 'host-name' && session?.role === 'host') {
+    commitHostName(e.target.value)
   }
 })
 
@@ -2078,6 +2276,9 @@ app.addEventListener('keydown', e => {
   } else if (e.target?.id === 'code' && e.key === 'Enter') {
     e.preventDefault()
     handleAction('join-room')
+  } else if (e.target?.id === 'host-name' && e.key === 'Enter') {
+    e.preventDefault()
+    e.target.blur()
   }
 })
 

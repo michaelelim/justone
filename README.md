@@ -2,14 +2,15 @@
 
 A phone party app based on the cooperative board game **Just One** (rules: <https://www.ultraboardgames.com/just-one/game-rules.php>).
 
-One screen hosts the table as a shared display. Everyone else joins on their own phone by scanning the QR code or typing a six-character room code. Each phone is a private easel, so clues stay secret and the guesser never receives the card words.
+The host plays on the main screen (laptop, TV or tablet) and also has admin controls. Everyone else joins on their own phone by scanning the QR code or typing a six-character room code. Each screen is a player's private easel, and the guesser never receives the card words until the reveal.
 
 Built with the phone-join technique from `phone-join-tech-for-new-game.md`: a static site, no app install, no backend server, and no accounts. The host browser owns the game state; phones talk to it over MQTT over secure WebSockets.
 
 ## How to play
 
-- **Host a room** on a laptop, TV or tablet. The lobby shows a QR code and room code; tap the QR to show it full screen.
-- **Join** from a phone with the QR code or room code and a display name. At least **3 phones** are needed; up to **10** can join.
+- **Host a room** on a laptop, TV or tablet. The host plays too: put your name at the table in the lobby. The lobby shows a QR code and room code; tap the QR to show it full screen.
+- **Join** from a phone with the QR code or room code and a display name. The host counts as one player, so you need **3 to 10 players total**: the host plus at least 2 phones. Admin controls (start, skip an offline player, move on, call a guess, play again) stay on the host screen.
+- **Host playing** — when the host is the guesser, the card words stay hidden on the big screen. When the host is a clue writer, the card and clue boxes appear on the host screen, and the clue writer on a phone still writes on their own phone.
 - **Pick a number** — the guesser picks 1 to 5 without seeing the card. That number selects the secret word the others must clue.
 - **Write a clue** — every other player secretly writes a single word for the chosen word. With exactly **3 players**, each clue writer gives **2 clues** (the official 3-player variant). With 4 or more, each gives 1.
 - **Clue rules** — one word only; digits, acronyms, onomatopoeia and symbols count as words. The mystery word, close variants of it, and words from the same family are rejected. Identical clues and same-family clues cancel each other out.
@@ -27,7 +28,8 @@ The physical game has no timer for writing clues or guessing. To keep a party mo
 
 - Static HTML, CSS and vanilla JavaScript with ES modules. No build step, no npm packages, no backend.
 - The host browser (`host` role) is the single source of truth: deck, card, clues, cancellations, guesses, penalties and score.
-- Snapshot messages are sent to each phone separately: the active guesser never receives the card words until the word is revealed, and clue writers never receive other writers' clues while writing. The host/TV screen hides the card words during play so the guesser cannot peek at it.
+- Snapshot messages are sent separately to every player, including the host: the active guesser never receives the card words until the word is revealed, and clue writers never receive other writers' clues while writing. When the host is the guesser, the host screen also hides the card words and the compare board.
+- The host is a player entry in the game state (`isHost: true`), stays connected locally, and is in the turn rotation like everyone else. Phones are capped so the room holds at most 10 players including the host.
 - Room codes use an unambiguous alphabet (no `0`, `O`, `1`, `I`). The QR code is just `?room=CODE` (plus the relay index). Tapping the QR on the host screen shows it full screen.
 - Phones reconnect to the same room as the same player after a reload or screen lock: identity is saved in `localStorage` per room, and wake/focus sends a fresh hello. Tapping Leave forgets that phone's place in the room.
 - The phone-join pattern is copied from the notes: MQTT over WSS with QoS 0, one topic per room (`openbot-justone-v1/<CODE>`), host-authoritative snapshots, join retry every 2.5 s, ping every 4 s, 15 s disconnect / 60 s eviction, 8 s/30 s host-lost checks, and a 10-phone cap.
