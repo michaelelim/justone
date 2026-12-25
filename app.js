@@ -1722,6 +1722,21 @@ function solvedStripHtml(snap) {
   return `<div class="solved-strip"><span class="tiny">Found so far:</span>${snap.solvedWords.map(s => `<span class="solved-chip">${esc(s.word)}</span>`).join('')}</div>`
 }
 
+function gameTallyHtml(snap, info, history) {
+  const turns = history.length
+  const extraLost = history.filter(h => h.extraDiscard).length
+  const lostOnTurns = Math.max(0, turns - info.score)
+  const parts = [
+    `<b>${info.score}</b> kept`,
+    `<b>${lostOnTurns}</b> missed on a turn`
+  ]
+  if (extraLost) parts.push(`<b>${extraLost}</b> returned unplayed after wrong guess${extraLost === 1 ? '' : 'es'}`)
+  const note = extraLost
+    ? `<p class="tiny deck-tally-note">A wrong guess also returns the next card to the box, so this game used ${turns} turn${turns === 1 ? '' : 's'} instead of ${snap.totalCards}.</p>`
+    : ''
+  return `<div class="deck-tally">${snap.totalCards} cards: ${parts.join(' · ')}</div>${note}`
+}
+
 function renderGameOverHtml(snap, { host = false } = {}) {
   const info = snap.scoreInfo || scoreFor(snap.score)
   const history = snap.history || []
@@ -1731,6 +1746,7 @@ function renderGameOverHtml(snap, { host = false } = {}) {
       <div class="final-score"><span class="final-score-num">${info.score}</span><span class="final-score-den">/ ${snap.totalCards}</span></div>
       <h1>${esc(info.title)}</h1>
       <p class="lead">${esc(info.message)}</p>
+      ${gameTallyHtml(snap, info, history)}
       <div class="gameover-grid">
         <div class="panel score-scale-panel">
           <div class="eyebrow">Score table</div>

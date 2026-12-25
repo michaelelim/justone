@@ -458,8 +458,8 @@ input::placeholder { color: #97a29e; font-weight: 500; letter-spacing: normal; }
 .writer-chip.done { background: var(--green-pale); }
 .writer-chip.done b { color: var(--green); }
 
-.clue-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-.host-clue-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 18px; }
+.clue-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.host-clue-grid { grid-template-columns: 1fr; width: 100%; max-width: 760px; margin: 0 auto 18px; }
 .clue-token {
   position: relative;
   display: flex;
@@ -488,7 +488,7 @@ button.clue-token:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(
   background: var(--green-pale); color: var(--green);
   font-weight: 900; font-size: 0.88rem;
 }
-.clue-word { font-family: var(--serif); font-weight: 800; font-size: clamp(1.3rem, 2.3vw, 1.7rem); line-height: 1.12; overflow-wrap: anywhere; }
+.clue-word { font-family: var(--serif); font-weight: 800; font-size: clamp(1.3rem, 2.3vw, 1.7rem); line-height: 1.12; white-space: nowrap; overflow-wrap: normal; }
 .clue-meta { font-size: 0.76rem; color: var(--ink-soft); font-weight: 600; line-height: 1.35; margin-top: 3px; }
 .clue-token.is-cancelled { background: #f2e8e2; opacity: 0.72; box-shadow: none; }
 .clue-token.is-cancelled .clue-word { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--ink-soft); }
@@ -723,7 +723,7 @@ button.clue-token:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(
   border: 1.5px solid currentColor; border-radius: 50%;
   font-size: 0.76rem; font-weight: 900;
 }
-.word-text { font-family: var(--serif); font-weight: 800; font-size: 1.24rem; line-height: 1.15; overflow-wrap: anywhere; }
+.word-text { font-family: var(--serif); font-weight: 800; font-size: 1.24rem; line-height: 1.15; white-space: nowrap; overflow-wrap: normal; }
 .word-cell.chosen {
   color: var(--ink);
   background: #fff;
@@ -774,7 +774,7 @@ button.clue-token:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(
 }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 4px; }
 
-.clue-card .clue-grid, .guess-card .clue-grid, .compare-card .clue-grid { grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 9px; margin: 10px 0 14px; }
+.clue-card .clue-grid, .guess-card .clue-grid, .compare-card .clue-grid { grid-template-columns: 1fr; gap: 9px; margin: 10px 0 14px; }
 .clue-card .clue-token, .guess-card .clue-token, .compare-card .clue-token { min-height: 84px; padding: 13px 12px 10px 44px; border-radius: 14px; }
 .clue-card .clue-mark, .guess-card .clue-mark, .compare-card .clue-mark { left: 10px; top: 13px; width: 25px; height: 25px; font-size: 0.78rem; }
 .clue-card .clue-word, .guess-card .clue-word, .compare-card .clue-word { font-size: 1.3rem; }
@@ -882,15 +882,19 @@ body.scan-open { overflow: hidden; }
   .panel-head { flex-wrap: wrap; }
   .host-phase-head { flex-direction: column; }
   .host-phase-head .timer { align-self: flex-start; }
-  .clue-grid, .host-clue-grid { grid-template-columns: 1fr 1fr; }
-  .host-clue-grid { grid-template-columns: 1fr 1fr; }
+  .clue-grid, .host-clue-grid { grid-template-columns: 1fr; }
   .clue-token { min-height: 92px; padding: 13px 11px 10px 42px; }
   .clue-mark { left: 9px; top: 13px; width: 24px; height: 24px; font-size: 0.75rem; }
-  .clue-word { font-size: 1.25rem; }
+  .clue-word,
+  .clue-card .clue-word, .guess-card .clue-word, .compare-card .clue-word { font-size: clamp(1rem, 4.9vw, 1.24rem); }
   .verdict-row { gap: 8px; }
   .verdict-row .btn.big { padding: 15px 8px; font-size: 0.98rem; }
-  .word-cell.chosen { flex-wrap: wrap; }
-  .mystery-tag { margin-left: 36px; }
+  .word-cell { gap: 8px; padding: 7px 8px; }
+  .word-cell .word-num { width: 22px; height: 22px; font-size: 0.7rem; }
+  .word-text { font-size: 1.06rem; }
+  .word-cell.chosen { flex-wrap: wrap; row-gap: 4px; }
+  .word-cell.chosen .word-text { font-size: 1.24rem; }
+  .mystery-tag { font-size: 0.56rem; padding: 2px 6px; }
   .gameover-card > .btn.big { width: 100%; min-width: 0; }
   .result-card .btn.big { width: 100%; }
   .five-cards .mini-back { width: 52px; height: 74px; font-size: 1.25rem; }
@@ -899,6 +903,14 @@ body.scan-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+.deck-tally {
+  display: inline-block; margin: 2px auto 6px; padding: 8px 14px;
+  background: var(--mustard-pale, #f8ecc9); border: 2px solid var(--line); border-radius: 14px;
+  font-size: 0.9rem; font-weight: 700; color: var(--ink); line-height: 1.35;
+}
+.deck-tally b { font-weight: 900; }
+.deck-tally-note { max-width: 52ch; margin: 0 auto 8px; }
 
 .final-turn-note { color: var(--red); font-weight: 800; margin-top: 2px; }
 
