@@ -38,7 +38,7 @@ The physical game has no timer for writing clues or guessing. To keep a party mo
 - Phones reconnect to the same room as the same player after a reload or screen lock: identity is saved in `localStorage` per room, and wake/focus sends a fresh hello. Tapping Leave forgets that phone's place in the room.
 - The phone-join pattern is copied from the notes: MQTT over WSS with QoS 0, one topic per room (`openbot-justone-v1/<CODE>`), host-authoritative snapshots, join retry every 2.5 s, ping every 4 s, 15 s disconnect / 60 s eviction, 8 s/30 s host-lost checks, and a 10-phone cap.
 - QR generation, QR camera scanning and the MQTT client are vendored under `vendor/`; nothing is loaded from a CDN.
-- Card words are an original bundled list of 65 cards × 5 words in `cards.js`, so the game works with no network content beyond the relay.
+- Card words are an original bundled list of 130 cards × 5 words in `cards.js`, so the game works with no network content beyond the relay.
 
 ## Run locally
 
@@ -60,7 +60,7 @@ The host tab must stay open and awake. Closing or reloading it ends the session 
 - `styles.css` — responsive host-table and phone UI
 - `app.js` — screens, host/player flow, presence, timers, QR display and scanner
 - `rules.js` — pure rules: deck deal, clue validation, word-family comparison, cancellation, score table
-- `cards.js` — 65 bundled cards, 5 words each
+- `cards.js` — 130 bundled cards, 5 words each
 - `net.js` — room codes, MQTT transport, join-link parsing
 - `vendor/` — `mqtt.min.js`, `qrcode.js`, `jsqr.js`
 

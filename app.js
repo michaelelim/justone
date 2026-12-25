@@ -3,7 +3,7 @@
 // Each phone is a player's private easel. Transport follows the phone-join tech notes.
 
 import qrcode from './vendor/qrcode.js'
-import { CARDS } from './cards.js?v=1'
+import { CARDS } from './cards.js?v=2'
 import {
   MAX_PLAYERS, MIN_PLAYERS, TOTAL_CARDS, CLUE_MS, COMPARE_MS, GUESS_MS, TURN_END_MS,
   MAX_CLUE_LENGTH, MAX_GUESS_LENGTH, MAX_NAME_LENGTH,
