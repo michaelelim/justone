@@ -1,5 +1,9 @@
 # Just One
 
+Live site: <https://michaelelim.github.io/justone/>  
+GitHub: <https://github.com/michaelelim/justone>  
+Home-page card: <https://michaelelim.github.io/>
+
 A phone party app based on the cooperative board game **Just One** (rules: <https://www.ultraboardgames.com/just-one/game-rules.php>).
 
 The host plays on the main screen (laptop, TV or tablet) and also has admin controls. Everyone else joins on their own phone by scanning the QR code or typing a six-character room code. Each screen is a player's private easel, and the guesser never receives the card words until the reveal.
