@@ -460,6 +460,21 @@ input::placeholder { color: #97a29e; font-weight: 500; letter-spacing: normal; }
 
 .clue-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .host-clue-grid { grid-template-columns: 1fr; width: 100%; max-width: 760px; margin: 0 auto 18px; }
+.clue-item { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.clue-item > .clue-token { flex: 1 1 auto; min-width: 0; }
+.clue-move { display: flex; flex-direction: column; gap: 6px; flex: 0 0 46px; }
+.clue-move-btn {
+  flex: 1 1 0; min-height: 36px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 2px solid var(--line); border-radius: 12px;
+  background: var(--card); color: var(--ink);
+  font: inherit; font-weight: 900; font-size: 1.1rem; line-height: 1;
+  cursor: pointer; box-shadow: 0 3px 0 rgba(28, 47, 43, 0.16);
+  -webkit-tap-highlight-color: transparent;
+}
+.clue-move-btn:hover:not(:disabled) { background: #fff; }
+.clue-move-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 rgba(28, 47, 43, 0.16); }
+.clue-move-btn:disabled { opacity: 0.25; cursor: default; box-shadow: none; }
 .clue-token {
   position: relative;
   display: flex;
@@ -883,10 +898,16 @@ body.scan-open { overflow: hidden; }
   .host-phase-head { flex-direction: column; }
   .host-phase-head .timer { align-self: flex-start; }
   .clue-grid, .host-clue-grid { grid-template-columns: 1fr; }
+  .clue-item { gap: 5px; }
+  .clue-move { flex-basis: 40px; gap: 5px; }
+  .clue-move-btn { min-height: 34px; font-size: 0.98rem; border-radius: 10px; }
+  .clue-item > .clue-token { padding: 12px 7px 9px 38px; }
   .clue-token { min-height: 92px; padding: 13px 11px 10px 42px; }
   .clue-mark { left: 9px; top: 13px; width: 24px; height: 24px; font-size: 0.75rem; }
   .clue-word,
   .clue-card .clue-word, .guess-card .clue-word, .compare-card .clue-word { font-size: clamp(1rem, 4.9vw, 1.24rem); }
+  .clue-item .clue-word { font-size: clamp(0.8rem, 4vw, 1.05rem); }
+  .clue-item .clue-word.is-long { font-size: clamp(0.55rem, 3.2vw, 0.9rem); }
   .verdict-row { gap: 8px; }
   .verdict-row .btn.big { padding: 15px 8px; font-size: 0.98rem; }
   .word-cell { gap: 8px; padding: 7px 8px; }
