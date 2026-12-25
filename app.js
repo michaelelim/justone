@@ -758,6 +758,7 @@ function finishTurn(outcome) {
   const guessText = (outcome === 'success' || outcome === 'wrong') && s.guess ? s.guess.text : null
   let extraDiscard = false
   let removedSolved = null
+  let removedSolvedEntry = null
 
   if (outcome === 'success') {
     s.solved.push({ cardId: s.card.id, word, by: s.activeId, name: activeName, turn: s.turn })
@@ -766,6 +767,7 @@ function finishTurn(outcome) {
       if (s.solved.length) {
         const removed = s.solved.pop()
         removedSolved = removed.word
+        removedSolvedEntry = { ...removed }
       }
     } else if (s.deck.length) {
       const extra = s.deck.pop()
@@ -789,7 +791,8 @@ function finishTurn(outcome) {
   }
   s.result = result
   s.history.push({
-    turn: s.turn, activeName, word, outcome, guess: guessText, extraDiscard, removedSolved
+    turn: s.turn, cardId: s.card.id, activeId: s.activeId, activeName, word, outcome, guess: guessText,
+    extraDiscard, removedSolved, removedSolvedEntry, isFinalTurn: !!s.isFinalTurn
   })
   s.guess = null
   s.phase = 'turn_end'
@@ -808,6 +811,74 @@ function applyVerdict(correct) {
   const s = session.state
   if (s.phase !== 'reveal') return
   finishTurn(correct ? 'success' : 'wrong')
+}
+
+// Admin override for the turn that just finished. Reverses the score/deck
+// effect of the old verdict before applying the new one, so the next turn or
+// final score continues from a consistent state.
+function changeLastVerdict(newOutcome) {
+  if (!session || session.role !== 'host' || !session.state) return
+  const s = session.state
+  if (!['turn_end', 'game_end'].includes(s.phase)) return
+  if (newOutcome !== 'success' && newOutcome !== 'wrong') return
+  const last = s.history[s.history.length - 1]
+  if (!last || !['success', 'wrong'].includes(last.outcome) || last.outcome === newOutcome) return
+  const wasFinal = last.isFinalTurn != null ? !!last.isFinalTurn : s.deck.length === 0
+
+  if (last.outcome === 'success') {
+    // success -> wrong
+    let idx = s.solved.findIndex(x => x.cardId === last.cardId && x.turn === last.turn)
+    if (idx < 0) idx = s.solved.length - 1
+    if (idx >= 0) s.solved.splice(idx, 1)
+    last.extraDiscard = false
+    last.removedSolved = null
+    last.removedSolvedEntry = null
+    if (wasFinal) {
+      if (s.solved.length) {
+        const removed = s.solved.pop()
+        last.removedSolved = removed.word
+        last.removedSolvedEntry = { ...removed }
+      }
+    } else if (s.deck.length) {
+      const extra = s.deck.pop()
+      s.discards.push({ cardId: extra.id, words: extra.words, reason: 'wrong guess' })
+      last.extraDiscard = true
+    }
+    last.outcome = 'wrong'
+  } else {
+    // wrong -> success: undo the extra discard / removed solved card first
+    if (wasFinal) {
+      if (last.removedSolvedEntry) s.solved.push({ ...last.removedSolvedEntry })
+      else if (last.removedSolved) s.solved.push({ cardId: last.cardId || ('r-' + last.turn), word: last.removedSolved, by: last.activeId || null, name: last.activeName, turn: last.turn })
+    } else if (last.extraDiscard) {
+      let di = -1
+      for (let i = s.discards.length - 1; i >= 0; i--) {
+        if (s.discards[i].reason === 'wrong guess') { di = i; break }
+      }
+      if (di >= 0) {
+        const d = s.discards[di]
+        s.discards.splice(di, 1)
+        s.deck.push({ id: d.cardId, words: d.words.slice() })
+      }
+    }
+    s.solved.push({ cardId: last.cardId || ('h-' + last.turn), word: last.word, by: last.activeId || null, name: last.activeName, turn: last.turn })
+    last.outcome = 'success'
+    last.extraDiscard = false
+    last.removedSolved = null
+    last.removedSolvedEntry = null
+  }
+
+  if (s.phase === 'turn_end' && s.result) {
+    const r = s.result
+    r.outcome = last.outcome
+    r.score = s.solved.length
+    r.cardsLeft = s.deck.length
+    r.extraDiscard = !!last.extraDiscard
+    r.removedSolved = last.removedSolved || null
+    s.phaseDeadline = Date.now() + TURN_END_MS
+  }
+  s.version += 1
+  broadcast(true)
 }
 
 function hostSkipTurn() {
@@ -1466,6 +1537,23 @@ function outcomeLabel(outcome) {
   return outcome
 }
 
+function verdictToggleHtml(current) {
+  return `<div class="verdict-toggle">
+    <button type="button" class="btn small ${current === 'success' ? 'success' : 'ghost'}" data-action="host-change-verdict" data-value="success" ${current === 'success' ? 'disabled' : ''}>Correct ✓</button>
+    <button type="button" class="btn small ${current === 'wrong' ? 'danger' : 'ghost'}" data-action="host-change-verdict" data-value="wrong" ${current === 'wrong' ? 'disabled' : ''}>Wrong ✗</button>
+  </div>`
+}
+
+function lastVerdictAdminHtml(history) {
+  const last = history[history.length - 1]
+  if (!last || !['success', 'wrong'].includes(last.outcome)) return ''
+  return `<div class="admin-verdict gameover-verdict">
+    <span class="eyebrow">Admin · Last turn verdict</span>
+    <p class="tiny">Round ${last.turn} · ${esc(last.activeName)}${last.guess ? ` guessed “${esc(last.guess)}”` : ''} · the word was “${esc(last.word)}”</p>
+    ${verdictToggleHtml(last.outcome)}
+  </div>`
+}
+
 function resultCardHtml(result, { host = false } = {}) {
   const meta = {
     success: { icon: '✓', cls: 'good', title: 'Got it!' },
@@ -1501,6 +1589,9 @@ function resultCardHtml(result, { host = false } = {}) {
         <div class="stat-box"><span class="stat-num">${result.score}</span><span class="stat-label">team score</span></div>
         <div class="stat-box"><span class="stat-num">${result.cardsLeft}</span><span class="stat-label">cards left</span></div>
       </div>
+      ${host && (result.outcome === 'success' || result.outcome === 'wrong')
+        ? `<div class="admin-verdict"><span class="tiny">Admin: change the verdict if needed.</span>${verdictToggleHtml(result.outcome)}</div>`
+        : ''}
       ${host
         ? `<button class="btn primary big" data-action="next-turn">${result.cardsLeft > 0 ? 'Next turn →' : 'See final score →'}</button>
            <p class="tiny">Next turn starts by itself in a few seconds.</p>`
@@ -1788,6 +1879,7 @@ function renderGameOverHtml(snap, { host = false } = {}) {
       <h1>${esc(info.title)}</h1>
       <p class="lead">${esc(info.message)}</p>
       ${gameTallyHtml(snap, info, history)}
+      ${host ? lastVerdictAdminHtml(history) : ''}
       <div class="gameover-grid">
         <div class="panel score-scale-panel">
           <div class="eyebrow">Score table</div>
@@ -2247,6 +2339,7 @@ function handleAction(action, value, dir = null) {
     else if (action === 'host-move-clue') moveClueLocal(value, dir)
     else if (action === 'host-compare-done') closeCompare()
     else if (action === 'host-verdict') applyVerdict(value === '1')
+    else if (action === 'host-change-verdict') changeLastVerdict(value)
     else if (action === 'host-skip-turn') hostSkipTurn()
     else if (action === 'next-turn') nextTurn()
     else if (action === 'play-again') playAgain()
