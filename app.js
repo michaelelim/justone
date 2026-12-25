@@ -462,6 +462,11 @@ function snapshotFor(viewerId) {
     words = s.card ? s.card.words.slice() : null
   }
 
+  const clueLikes = c => {
+    const likedBy = Array.isArray(c.likedBy) ? c.likedBy : []
+    return { likes: likedBy.length, likedByMe: !!viewerId && likedBy.includes(viewerId) }
+  }
+
   let clues = []
   if (phase === 'clue') {
     if (viewerIsWriter) {
@@ -474,20 +479,20 @@ function snapshotFor(viewerId) {
       clues = s.clues.map(c => ({
         id: c.id, text: c.text, slot: c.slot,
         author: authorName(s, c.playerId), mine: c.playerId === viewerId,
-        cancelled: !!c.cancelled, reason: c.reason || null
+        cancelled: !!c.cancelled, reason: c.reason || null, ...clueLikes(c)
       }))
     }
   } else if (phase === 'guess' || phase === 'reveal') {
     clues = survivingClues(s.clues).map(c => ({
       id: c.id, text: c.text, slot: c.slot,
       author: authorName(s, c.playerId), mine: c.playerId === viewerId,
-      cancelled: false, reason: null
+      cancelled: false, reason: null, ...clueLikes(c)
     }))
   } else if (phase === 'turn_end') {
     clues = s.clues.map(c => ({
       id: c.id, text: c.text, slot: c.slot,
       author: authorName(s, c.playerId), mine: c.playerId === viewerId,
-      cancelled: !!c.cancelled, reason: c.reason || null
+      cancelled: !!c.cancelled, reason: c.reason || null, ...clueLikes(c)
     }))
   }
 
@@ -505,8 +510,7 @@ function snapshotFor(viewerId) {
       submitted: viewerIsWriter && writerLocked(s, viewerId),
       myClues: viewerIsWriter ? ownCluesFor(s, viewerId).map(c => ({ slot: c.slot, text: c.text })) : [],
       canRechoose: phase === 'clue' && viewerIsWriter,
-      canToggleClues: phase === 'compare' && !!viewerId && viewerId !== s.activeId && !!s.players[viewerId]?.connected,
-      canOrderClues: (phase === 'compare' || phase === 'guess') && !!viewerId && viewerId !== s.activeId && (viewerId === session.selfId || !!s.players[viewerId]?.connected)
+      canToggleClues: phase === 'compare' && !!viewerId && viewerId !== s.activeId && !!s.players[viewerId]?.connected
     }
   }
 
@@ -897,28 +901,24 @@ function toggleClueLocal(clueId) {
   broadcast(true)
 }
 
-function hostMoveClue(playerId, clueId, dir) {
+function hostToggleClueLike(playerId, clueId) {
   const s = session.state
   if (!s || !['compare', 'guess'].includes(s.phase)) return { ok: false }
-  if (playerId === s.activeId) return { ok: false, error: "The guesser can't reorder the clues." }
-  const i = s.clues.findIndex(c => c.id === clueId)
-  if (i < 0 || s.clues[i].cancelled) return { ok: false }
-  const step = dir === 'up' ? -1 : dir === 'down' ? 1 : 0
-  if (!step) return { ok: false }
-  let j = i + step
-  while (j >= 0 && j < s.clues.length && s.clues[j].cancelled) j += step
-  if (j < 0 || j >= s.clues.length) return { ok: false }
-  const tmp = s.clues[i]
-  s.clues[i] = s.clues[j]
-  s.clues[j] = tmp
+  if (playerId !== session.selfId && !s.players[playerId]?.connected) return { ok: false }
+  const clue = s.clues.find(c => c.id === clueId)
+  if (!clue || clue.cancelled) return { ok: false }
+  if (!Array.isArray(clue.likedBy)) clue.likedBy = []
+  const i = clue.likedBy.indexOf(playerId)
+  if (i >= 0) clue.likedBy.splice(i, 1)
+  else clue.likedBy.push(playerId)
   s.version += 1
   broadcast(true)
   return { ok: true }
 }
 
-function moveClueLocal(clueId, dir) {
+function toggleClueLikeLocal(clueId) {
   if (!session) return
-  hostMoveClue(session.selfId, clueId, dir)
+  hostToggleClueLike(session.selfId, clueId)
 }
 
 /* ------------------------------------------------------------------ */
@@ -962,7 +962,7 @@ function hostSubmitClues(playerId, rawClues) {
   clean.forEach((text, slot) => {
     s.clues.push({
       id: 'cl' + (++s.clueSeq), playerId, slot, text,
-      cancelled: false, reason: null, autoCancelled: false, manual: false
+      cancelled: false, reason: null, autoCancelled: false, manual: false, likedBy: []
     })
   })
   s.version += 1
@@ -1160,8 +1160,8 @@ function hostIntent(rawPeerId, msg) {
     s.clues[i] = toggleClueCancelled(clue)
     s.version += 1
     broadcast(true)
-  } else if (msg.type === 'move-clue') {
-    hostMoveClue(peerId, msg.clueId, msg.dir)
+  } else if (msg.type === 'toggle-like') {
+    hostToggleClueLike(peerId, msg.clueId)
   } else if (msg.type === 'compare-done') {
     if (s.phase !== 'compare' || peerId === s.activeId) return
     closeCompare()
@@ -1476,30 +1476,27 @@ function playerListHtml(players, activeId = null) {
     </li>`).join('')}</ul>`
 }
 
-function clueTokensHtml(clues, { action = null, host = false, order = false } = {}) {
+function clueTokensHtml(clues, { action = null, host = false } = {}) {
   if (!clues.length) return '<p class="empty-note">No clues here yet.</p>'
-  const liveTotal = clues.filter(c => !c.cancelled).length
-  return clues.map((c, idx) => {
+  return clues.map(c => {
     const tag = action ? 'button' : 'div'
     const actionAttr = action ? `data-action="${action}" data-value="${esc(c.id)}"` : ''
     const pressed = action ? `aria-pressed="${!c.cancelled}"` : ''
     const who = c.mine ? 'You' : (c.author || 'Player')
-    const token = `<${tag} class="clue-token ${c.cancelled ? 'is-cancelled' : ''}" ${actionAttr} ${pressed}>
+    const likes = c.likes || 0
+    const liked = likes > 0
+    const likeAction = host ? 'host-like-clue' : 'like-clue'
+    const token = `<${tag} class="clue-token ${c.cancelled ? 'is-cancelled' : ''} ${liked ? 'is-liked' : ''}" ${actionAttr} ${pressed}>
       <span class="clue-mark" aria-hidden="true">${c.cancelled ? '✕' : '✓'}</span>
       <span class="clue-word${c.text.length > 18 ? ' is-long' : ''}">${esc(c.text)}</span>
       <span class="clue-meta">${esc(who)}${c.cancelled && c.reason ? ` · ${esc(c.reason)}` : ''}</span>
     </${tag}>`
-    if (!order) return token
-    const livePos = clues.slice(0, idx).filter(x => !x.cancelled).length
-    const upOff = c.cancelled || livePos === 0
-    const downOff = c.cancelled || livePos === liveTotal - 1
-    const moveAction = host ? 'host-move-clue' : 'move-clue'
     return `<div class="clue-item">
       ${token}
-      <div class="clue-move">
-        <button type="button" class="clue-move-btn" data-action="${moveAction}" data-value="${esc(c.id)}" data-dir="up" aria-label="Move ${esc(c.text)} up" ${upOff ? 'disabled' : ''}>↑</button>
-        <button type="button" class="clue-move-btn" data-action="${moveAction}" data-value="${esc(c.id)}" data-dir="down" aria-label="Move ${esc(c.text)} down" ${downOff ? 'disabled' : ''}>↓</button>
-      </div>
+      <button type="button" class="clue-like-btn ${c.likedByMe ? 'is-on' : ''}" data-action="${likeAction}" data-value="${esc(c.id)}" aria-pressed="${!!c.likedByMe}" aria-label="${c.likedByMe ? 'Unlike' : 'Like'} ${esc(c.text)}" ${c.cancelled ? 'disabled' : ''}>
+        <span class="clue-like-heart" aria-hidden="true">${c.likedByMe ? '♥' : '♡'}</span>
+        <span class="clue-like-count">${likes > 0 ? likes : '&nbsp;'}</span>
+      </button>
     </div>`
   }).join('')
 }
@@ -1777,9 +1774,9 @@ function renderHostGame(snap) {
     } else {
       const live = snap.clues.filter(c => !c.cancelled).length
       body = `
-        ${hostPhaseHead(`Round ${snap.round} · Compare clues`, 'Check the clues', `${esc(activeName)} has eyes closed. Tap a clue to cancel or restore it. Use the arrows to put the most helpful clues first.`)}
+        ${hostPhaseHead(`Round ${snap.round} · Compare clues`, 'Check the clues', `${esc(activeName)} has eyes closed. Tap a clue to cancel or restore it. Tap ♥ to highlight a clue you like.`)}
         <section class="panel compare-panel">
-          <div class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { action: 'host-toggle-clue', host, order: !!you?.canOrderClues })}</div>
+          <div class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { action: 'host-toggle-clue', host })}</div>
           <div class="compare-foot">
             <span class="stat">${live} clue${live === 1 ? '' : 's'} left in play</span>
             <button class="btn primary big" data-action="host-compare-done">Start guessing →</button>
@@ -1814,9 +1811,9 @@ function renderHostGame(snap) {
     } else {
       body = `
         ${hostPhaseHead(`Round ${snap.round} · One guess only`, `<span class="name-pill">${esc(activeName)}</span> is guessing…`, `${snap.clues.length} clue${snap.clues.length === 1 ? '' : 's'} left. ${esc(activeName)} gets one guess.`)}
-        <section class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { host: true, order: !!you?.canOrderClues })}</section>
+        <section class="clue-grid host-clue-grid">${clueTokensHtml(snap.clues, { host: true })}</section>
         <p class="waiting-note"><span class="pulse-dot"></span>Waiting for ${esc(activeName)} to say the word…</p>
-        ${you?.canOrderClues ? '<p class="tiny">Use the arrows to move the most helpful clues to the top. The guesser sees this order live.</p>' : ''}
+        <p class="tiny">Tap ♥ to highlight a clue you like. Everyone sees the highlights live.</p>
         ${snap.isFinalTurn ? '<p class="tiny final-turn-note">Final turn: a wrong guess removes a card you already got.</p>' : ''}
         ${!snap.activeConnected ? '<button class="btn ghost small" data-action="host-skip-turn">Skip turn (guesser offline)</button>' : ''}`
     }
@@ -2132,8 +2129,8 @@ function renderPlayerGame(snap, you) {
             </div>
             ${timerHtml()}
           </div>
-          <p class="lead">${esc(activeName)} has eyes closed. Tap a clue to cancel or restore it. Use the arrows to put the most helpful clues first.</p>
-          <div class="clue-grid">${clueTokensHtml(snap.clues, { action: 'toggle-clue', order: !!you?.canOrderClues })}</div>
+          <p class="lead">${esc(activeName)} has eyes closed. Tap a clue to cancel or restore it. Tap ♥ to highlight a clue you like.</p>
+          <div class="clue-grid">${clueTokensHtml(snap.clues, { action: 'toggle-clue' })}</div>
           <div class="compare-foot">
             <span class="stat">${live} clue${live === 1 ? '' : 's'} left in play</span>
             <button class="btn primary big" data-action="compare-done">All checked → start guessing</button>
@@ -2149,7 +2146,7 @@ function renderPlayerGame(snap, you) {
         </section>`
     }
   } else if (snap.phase === 'guess') {
-    const clueBlock = `<div class="clue-grid">${clueTokensHtml(snap.clues, { order: !!you?.canOrderClues })}</div>`
+    const clueBlock = `<div class="clue-grid">${clueTokensHtml(snap.clues)}</div>`
     if (you?.isActive) {
       body = `
         <section class="turn-card guess-card">
@@ -2185,7 +2182,7 @@ function renderPlayerGame(snap, you) {
           </div>
           ${you?.isParticipant ? clueBlock : '<p class="lead">You joined mid-turn, so watch this one.</p>'}
           <p class="waiting-note"><span class="pulse-dot"></span>${snap.clues.length} clue${snap.clues.length === 1 ? '' : 's'} left in play</p>
-          ${you?.canOrderClues ? '<p class="tiny">Use the arrows to put the most helpful clues first. The guesser sees this order live.</p>' : ''}
+          ${you?.isParticipant ? '<p class="tiny">Tap ♥ to highlight a clue you like. Everyone sees the highlights live.</p>' : ''}
         </section>`
     }
   } else if (snap.phase === 'reveal') {
@@ -2336,7 +2333,7 @@ function handleAction(action, value, dir = null) {
   if (session.role === 'host') {
     if (action === 'start-game') startGame()
     else if (action === 'host-toggle-clue') toggleClueLocal(value)
-    else if (action === 'host-move-clue') moveClueLocal(value, dir)
+    else if (action === 'host-like-clue') toggleClueLikeLocal(value)
     else if (action === 'host-compare-done') closeCompare()
     else if (action === 'host-verdict') applyVerdict(value === '1')
     else if (action === 'host-change-verdict') changeLastVerdict(value)
@@ -2364,7 +2361,7 @@ function handleAction(action, value, dir = null) {
     case 'edit-clues': editClues(); break
     case 'cancel-edit-clues': cancelEditClues(); break
     case 'toggle-clue': session.net.sendIntent({ type: 'toggle-cancel', clueId: value }, snap.hostId); break
-    case 'move-clue': session.net.sendIntent({ type: 'move-clue', clueId: value, dir }, snap.hostId); break
+    case 'like-clue': session.net.sendIntent({ type: 'toggle-like', clueId: value }, snap.hostId); break
     case 'compare-done': session.net.sendIntent({ type: 'compare-done' }, snap.hostId); break
     case 'skip-turn': session.net.sendIntent({ type: 'skip' }, snap.hostId); break
     case 'verdict': sendVerdict(value === '1'); break

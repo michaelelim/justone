@@ -462,19 +462,22 @@ input::placeholder { color: #97a29e; font-weight: 500; letter-spacing: normal; }
 .host-clue-grid { grid-template-columns: 1fr; width: 100%; max-width: 760px; margin: 0 auto 18px; }
 .clue-item { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
 .clue-item > .clue-token { flex: 1 1 auto; min-width: 0; }
-.clue-move { display: flex; flex-direction: column; gap: 6px; flex: 0 0 46px; }
-.clue-move-btn {
-  flex: 1 1 0; min-height: 36px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 2px solid var(--line); border-radius: 12px;
-  background: var(--card); color: var(--ink);
-  font: inherit; font-weight: 900; font-size: 1.1rem; line-height: 1;
+.clue-like-btn {
+  flex: 0 0 52px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  border: 2px solid var(--line); border-radius: 14px;
+  background: var(--card); color: var(--ink-soft);
+  font: inherit; font-weight: 800; line-height: 1;
   cursor: pointer; box-shadow: 0 3px 0 rgba(28, 47, 43, 0.16);
   -webkit-tap-highlight-color: transparent;
 }
-.clue-move-btn:hover:not(:disabled) { background: #fff; }
-.clue-move-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 rgba(28, 47, 43, 0.16); }
-.clue-move-btn:disabled { opacity: 0.25; cursor: default; box-shadow: none; }
+.clue-like-heart { font-size: 1.5rem; line-height: 1; }
+.clue-like-count { font-size: 0.78rem; font-weight: 900; line-height: 1; min-height: 0.78rem; }
+.clue-like-btn:hover:not(:disabled) { background: #fff; }
+.clue-like-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 rgba(28, 47, 43, 0.16); }
+.clue-like-btn:disabled { opacity: 0.3; cursor: default; box-shadow: none; }
+.clue-like-btn.is-on { background: var(--coral-pale); border-color: var(--coral); color: #8a2615; }
+.clue-token.is-liked:not(.is-cancelled) { background: var(--mustard-pale); border-color: var(--mustard); }
 .clue-token {
   position: relative;
   display: flex;
@@ -899,9 +902,10 @@ body.scan-open { overflow: hidden; }
   .host-phase-head .timer { align-self: flex-start; }
   .clue-grid, .host-clue-grid { grid-template-columns: 1fr; }
   .clue-item { gap: 5px; }
-  .clue-move { flex-basis: 40px; gap: 5px; }
-  .clue-move-btn { min-height: 34px; font-size: 0.98rem; border-radius: 10px; }
-  .clue-item > .clue-token { padding: 12px 7px 9px 38px; }
+  .clue-like-btn { flex-basis: 42px; border-radius: 12px; }
+  .clue-like-heart { font-size: 1.28rem; }
+  .clue-like-count { font-size: 0.7rem; min-height: 0.7rem; }
+  .clue-item > .clue-token { padding: 12px 6px 9px 37px; }
   .clue-token { min-height: 92px; padding: 13px 11px 10px 42px; }
   .clue-mark { left: 9px; top: 13px; width: 24px; height: 24px; font-size: 0.75rem; }
   .clue-word,
